@@ -44,7 +44,8 @@ public class AnalyticsQueryProcessor : IAnalyticsQueryProcessor
         "FULL_DIAGNOSTIC",
         "BURNDOWN_SNAPSHOT",
         "VELOCITY_FORECAST",
-        "SPRINT_HEALTH_AUDIT"
+        "SPRINT_HEALTH_AUDIT",
+        "PROJECT_TREND"
     };
 
     public AnalyticsQueryProcessor(
@@ -117,6 +118,10 @@ public class AnalyticsQueryProcessor : IAnalyticsQueryProcessor
             { "kafka_correlationId", Encoding.UTF8.GetBytes(correlationId) }
         };
 
+        var messageKey = !string.IsNullOrWhiteSpace(query.SprintId)
+            ? query.SprintId
+            : (!string.IsNullOrWhiteSpace(query.ProjectId) ? query.ProjectId : correlationId);
+
         // T2-F22-03: Retries inside producer or with Polly
         int attempts = 0;
         while (attempts < 3)
@@ -124,10 +129,10 @@ public class AnalyticsQueryProcessor : IAnalyticsQueryProcessor
             attempts++;
             try
             {
-                await _producer.ProduceAsync(replyTopic, query.SprintId, replyJson, headers, cancellationToken);
+                await _producer.ProduceAsync(replyTopic, messageKey, replyJson, headers, cancellationToken);
                 _logger.LogInformation(
-                    "Published analytics reply for sprint {SprintId} (correlationId: {CorrelationId}) to topic {Topic}",
-                    query.SprintId, correlationId, replyTopic);
+                    "Published analytics reply for key {MessageKey} (correlationId: {CorrelationId}) to topic {Topic}",
+                    messageKey, correlationId, replyTopic);
                 return true;
             }
             catch (Exception ex) when (attempts < 3)
@@ -151,6 +156,11 @@ public class AnalyticsQueryProcessor : IAnalyticsQueryProcessor
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+
+        if (string.Equals(query.QueryType, "PROJECT_TREND", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ComputeProjectTrendReplyAsync(query, correlationId, cancellationToken);
+        }
 
         bool isUnrecognizedType = !string.IsNullOrWhiteSpace(query.QueryType) &&
             !ValidQueryTypes.Contains(query.QueryType);
@@ -212,6 +222,76 @@ public class AnalyticsQueryProcessor : IAnalyticsQueryProcessor
             BurndownData = ToDtos(burndownData),
             Diagnostics = diagnostics,
             Recommendations = recommendations,
+            Timestamp = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        };
+    }
+
+    private async Task<AnalyticsReplyDto> ComputeProjectTrendReplyAsync(
+        AnalyticsQueryDto query,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        var projectId = query.ProjectId ?? string.Empty;
+        var history = await _velocityRepository.GetRecentCompletedSprintsAsync(projectId, 100, cancellationToken);
+        var oldestFirst = history.OrderBy(v => v.CompletedDate).ToList();
+
+        var velocityHistoryDtos = oldestFirst.Select(v => new VelocityHistoryItemDto
+        {
+            SprintId = v.SprintId,
+            SprintName = v.SprintName,
+            CommittedStoryPoints = v.CommittedStoryPoints,
+            CompletedStoryPoints = v.CompletedStoryPoints,
+            CompletedDate = v.CompletedDate.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        }).ToList();
+
+        var rollingHistory = history.Take(3).ToList();
+        var velocity = _velocityCalculator.CalculateRollingVelocity(rollingHistory);
+        var velocitySampleSize = VelocityCalculator.RollingSampleSize(rollingHistory);
+
+        var totalCommitted = oldestFirst.Sum(x => x.CommittedStoryPoints);
+        var totalCompleted = oldestFirst.Sum(x => x.CompletedStoryPoints);
+
+        var diagnostics = new List<string>();
+        var recommendations = new List<string>();
+
+        if (velocityHistoryDtos.Count == 0)
+        {
+            diagnostics.Add("El proyecto aun no tiene sprints cerrados para calcular la tendencia de velocidad.");
+            recommendations.Add("Completa al menos un sprint para generar metricas historicas de velocidad y prediccion.");
+        }
+        else
+        {
+            diagnostics.Add($"Historial de {velocityHistoryDtos.Count} sprint(s) completado(s). Velocidad promedio reciente: {velocity:F1} SP.");
+            if (velocitySampleSize >= 3)
+            {
+                recommendations.Add("Se cuenta con suficiente muestra historica para estimar con alta confianza la capacidad de futuros sprints.");
+            }
+            else
+            {
+                recommendations.Add("Se recomienda completar al menos 3 sprints para estabilizar el calculo de velocidad predictiva.");
+            }
+        }
+
+        return new AnalyticsReplyDto
+        {
+            ReplyId = Guid.NewGuid().ToString(),
+            CorrelationId = correlationId,
+            ProjectId = projectId,
+            SprintId = !string.IsNullOrWhiteSpace(query.SprintId) ? query.SprintId : null,
+            QueryType = "PROJECT_TREND",
+            Status = "SUCCESS",
+            ErrorMessage = null,
+            TotalPoints = totalCommitted,
+            CompletedPoints = totalCompleted,
+            RemainingPoints = Math.Max(0, totalCommitted - totalCompleted),
+            Velocity = velocity,
+            VelocitySampleSize = velocitySampleSize,
+            HealthScore = 100.0,
+            HealthStatus = "HEALTHY",
+            BurndownData = new List<BurndownPointDto>(),
+            Diagnostics = diagnostics,
+            Recommendations = recommendations,
+            VelocityHistory = velocityHistoryDtos,
             Timestamp = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
         };
     }

@@ -11,7 +11,16 @@ public class AnalyticsReplyDto
     public string CorrelationId { get; set; } = string.Empty;
 
     [JsonPropertyName("sprintId")]
-    public string SprintId { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SprintId { get; set; }
+
+    [JsonPropertyName("projectId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; set; }
+
+    [JsonPropertyName("queryType")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QueryType { get; set; }
 
     [JsonPropertyName("status")]
     public string Status { get; set; } = "SUCCESS";
@@ -54,8 +63,30 @@ public class AnalyticsReplyDto
     [JsonPropertyName("recommendations")]
     public List<string> Recommendations { get; set; } = new();
 
+    [JsonPropertyName("velocityHistory")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<VelocityHistoryItemDto>? VelocityHistory { get; set; }
+
     [JsonPropertyName("timestamp")]
     public string Timestamp { get; set; } = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+}
+
+public class VelocityHistoryItemDto
+{
+    [JsonPropertyName("sprintId")]
+    public string SprintId { get; set; } = string.Empty;
+
+    [JsonPropertyName("sprintName")]
+    public string SprintName { get; set; } = string.Empty;
+
+    [JsonPropertyName("committedStoryPoints")]
+    public int CommittedStoryPoints { get; set; }
+
+    [JsonPropertyName("completedStoryPoints")]
+    public int CompletedStoryPoints { get; set; }
+
+    [JsonPropertyName("completedDate")]
+    public string CompletedDate { get; set; } = string.Empty;
 }
 
 public class BurndownPointDto

@@ -150,4 +150,80 @@ public class AnalyticsQueryProcessorTests
         var reply = await _sut.ComputeReplyAsync(query, "corr-unk");
         reply.Diagnostics.Should().Contain(d => d.Contains("Unrecognized queryType"));
     }
+
+    [Fact]
+    public async Task ComputeReply_ProjectTrend_ReturnsVelocityHistoryOldestFirst()
+    {
+        // Arrange
+        var projectId = "proj-trend-1";
+        await _velocityRepo.RecordVelocityAsync(new VelocityRecordDocument
+        {
+            ProjectId = projectId,
+            SprintId = "sprint-old",
+            SprintName = "Sprint 1",
+            CommittedStoryPoints = 30,
+            CompletedStoryPoints = 25,
+            CompletedDate = DateTime.UtcNow.AddDays(-20)
+        });
+        await _velocityRepo.RecordVelocityAsync(new VelocityRecordDocument
+        {
+            ProjectId = projectId,
+            SprintId = "sprint-new",
+            SprintName = "Sprint 2",
+            CommittedStoryPoints = 35,
+            CompletedStoryPoints = 32,
+            CompletedDate = DateTime.UtcNow.AddDays(-5)
+        });
+
+        var query = new AnalyticsQueryDto
+        {
+            QueryId = "q-trend-1",
+            CorrelationId = "corr-trend-1",
+            ProjectId = projectId,
+            QueryType = "PROJECT_TREND"
+        };
+
+        // Act
+        var reply = await _sut.ComputeReplyAsync(query, "corr-trend-1");
+
+        // Assert
+        reply.Should().NotBeNull();
+        reply.Status.Should().Be("SUCCESS");
+        reply.QueryType.Should().Be("PROJECT_TREND");
+        reply.ProjectId.Should().Be(projectId);
+        reply.SprintId.Should().BeNull();
+        reply.VelocityHistory.Should().NotBeNull();
+        reply.VelocityHistory!.Count.Should().Be(2);
+        reply.VelocityHistory[0].SprintName.Should().Be("Sprint 1");
+        reply.VelocityHistory[1].SprintName.Should().Be("Sprint 2");
+        reply.TotalPoints.Should().Be(65);
+        reply.CompletedPoints.Should().Be(57);
+        reply.Velocity.Should().Be(28.5);
+    }
+
+    [Fact]
+    public async Task ProcessQuery_ProjectTrend_ProducesReplyWithProjectIdKey()
+    {
+        // Arrange
+        var projectId = "proj-trend-key";
+        var queryJson = JsonSerializer.Serialize(new AnalyticsQueryDto
+        {
+            QueryId = "q-key",
+            CorrelationId = "corr-key-456",
+            ProjectId = projectId,
+            QueryType = "PROJECT_TREND"
+        });
+
+        // Act
+        var result = await _sut.ProcessQueryAsync(queryJson, correlationIdHeader: "corr-key-456");
+
+        // Assert
+        result.Should().BeTrue();
+        await _producer.Received(1).ProduceAsync(
+            "analytics.reply",
+            projectId,
+            Arg.Is<string>(json => json.Contains("\"queryType\":\"PROJECT_TREND\"") && json.Contains("\"projectId\":\"proj-trend-key\"")),
+            Arg.Any<IDictionary<string, byte[]>>(),
+            Arg.Any<CancellationToken>());
+    }
 }
